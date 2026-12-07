@@ -372,11 +372,12 @@ handle_leave_artifacts_exit() (
 # /usr/share/gardenlinux/sbom/.
 #
 # Usage:
-# add_sbom "src_dir" "debian_dir" "sbom_name" "sbom_version"
-# - src_dir      : the (modified src dir) from prepare_source. defaults to "$dir/src"
-# - debian_dir   : path to the debian package instructions directory. defaults to "$src_dir/debian"
-# - sbom_name    : name of the package
-# - sbom_version : release version
+# add_sbom "src_dir" "debian_dir" "sbom_name" "sbom_version" "sbom_component_type"
+# - src_dir             : the (modified src dir) from prepare_source. defaults to "$dir/src"
+# - debian_dir          : path to the debian package instructions directory. defaults to "$src_dir/debian"
+# - sbom_name           : name of the package
+# - sbom_version        : release version
+# - sbom_component_type : sbom component, either: application, library (default)
 add_sbom() (
 	# see builder/Dockerfile (from https://github.com/gardenlinux/builder) for matching syft versions
 	local SYFT_RELEASE="1.45.1"
@@ -385,10 +386,13 @@ add_sbom() (
 	debian_dir="${2:-$src_dir/debian}"
 	sbom_name="${3:-unknown}"
 	sbom_version="${4:-$version$version_suffix}"
+	sbom_component_type="${5:-library}"
 	syft_pkgname="syft_${SYFT_RELEASE}_linux_$(dpkg --print-architecture).deb"
-	cataloger="+sbom-cataloger,-binary,-linux-kernel-cataloger"
-	sbom_format="cyclonedx-json"
 	sbom_filename="$sbom_name.cdx.sbom"
+	sbom_temp_filename=$(mktemp -t "$sbom_name-XXXX.cdx.sbom")
+
+	# install jq for sbom post-processing
+	DEBIAN_FRONTEND=noninteractive apt-get install --assume-yes --no-install-recommends jq
 
 	# add subdirectory as workdir which can be ignored for artifact upload later
 	mkdir -p ".build/.cache"
@@ -417,10 +421,16 @@ add_sbom() (
 	cd ../..
 
 	# for debug/logging
-	SYFT_FORMAT_PRETTY=true SYFT_CACHE_DIR=".build/.cache/syft-cache" syft "$src_dir" --source-name "$sbom_name" --source-version "$sbom_version" --select-catalogers "$cataloger" --output table
+	SYFT_FORMAT_PRETTY=true SYFT_CACHE_DIR=".build/.cache/syft-cache" syft "$src_dir" --source-name "$sbom_name" --source-version "$sbom_version" --config /opt/package_build/sbom/syft.yaml --output table
 
 	# for effect
-	SYFT_FORMAT_PRETTY=true SYFT_CACHE_DIR=".build/.cache/syft-cache" syft "$src_dir" --source-name "$sbom_name" --source-version "$sbom_version" --select-catalogers "$cataloger" --output "$sbom_format"="./.build/$sbom_filename"
+	SYFT_FORMAT_PRETTY=true SYFT_CACHE_DIR=".build/.cache/syft-cache" syft "$src_dir" --source-name "$sbom_name" --source-version "$sbom_version" --config /opt/package_build/sbom/syft.yaml --output cyclonedx-json="$sbom_temp_filename"
+
+	# add purl and change component type
+	jq --arg purl "pkg:deb/gardenlinux/${sbom_name}@${sbom_version}" \
+		--arg type "${sbom_component_type}" \
+		'.metadata.component.type = $type
+		| .metadata.component.purl = $purl' "$sbom_temp_filename" > "./.build/$sbom_filename"
 
 	# copy build artefact to debian build directory to survive until dh_install step later
 	cp ./.build/$sbom_filename "$debian_dir"
