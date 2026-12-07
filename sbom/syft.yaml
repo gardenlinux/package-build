@@ -1,0 +1,14 @@
+select-catalogers:
+  - "+sbom-cataloger"
+  - "-linux-kernel-cataloger"
+  - "-binary"
+  - "-github-actions-usage-cataloger"
+  - "-github-action-workflow-usage-cataloger"
+
+format:
+  cyclonedx-json:
+    pretty: true
+
+package:
+  search-indexed-archives: true
+  search-unindexed-archives: true
